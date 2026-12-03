@@ -782,9 +782,8 @@ class LabelingWindow(QMainWindow):
     def _load_existing_mask(self):
         """Load existing mask JSON if it exists."""
         # Create mask filename
-        mask_filename = os.path.splitext(self.current_filename)[0] + '_mask.json'
-        mask_path = os.path.join(self.mask_folder, mask_filename)
-        
+        mask_path = self._current_mask_path()
+
         # Check if mask file exists
         if os.path.exists(mask_path):
             try:
@@ -815,7 +814,7 @@ class LabelingWindow(QMainWindow):
             except Exception as e:
                 print(f"  ⚠ Failed to load existing mask: {e}")
         else:
-            print(f"  ℹ No existing mask found")
+            print(f"  ℹ No existing mask found at: {mask_path}")
 
     def _resolve_mask_subfolder(self, folder_name: str) -> str:
         """Resolve mask folder path based on selected mask folder."""
@@ -825,7 +824,27 @@ class LabelingWindow(QMainWindow):
         
         # Otherwise, use root masks folder + subfolder
         return os.path.join(self.mask_folder, f"{folder_name}_masks")
-    
+
+    def _current_mask_path(self) -> str:
+        """Mask JSON path for the current image."""
+        mask_filename = os.path.splitext(self.current_filename)[0] + '_mask.json'
+        folder_name = os.path.basename(os.path.normpath(self.current_folder))
+        # Candidates: <masks>/<image_folder>_masks/, the selected folder itself,
+        # then masks/<image_folder>_masks/ next to the image folder
+        candidates = [
+            self._resolve_mask_subfolder(folder_name),
+            self.mask_folder,
+            os.path.join(os.path.dirname(os.path.normpath(self.current_folder)), 'masks', f"{folder_name}_masks"),
+        ]
+        for candidate in candidates:
+            if os.path.exists(os.path.join(candidate, mask_filename)):
+                return os.path.join(candidate, mask_filename)
+        # No mask yet: save into the first candidate folder that exists
+        for candidate in candidates:
+            if os.path.isdir(candidate):
+                return os.path.join(candidate, mask_filename)
+        return os.path.join(self.mask_folder, mask_filename)
+
     def update_polygon_count(self):
         """Update polygon count label."""
         count = len(self.canvas.completed_polygons)
@@ -968,9 +987,8 @@ class LabelingWindow(QMainWindow):
     def save_mask(self):
         """Save the current mask as JSON."""
         # Create mask filename based on original image
-        mask_filename = os.path.splitext(self.current_filename)[0] + '_mask.json'
-        mask_path = os.path.join(self.mask_folder, mask_filename)
-        
+        mask_path = self._current_mask_path()
+
         # Prepare JSON data
         mask_data = {
             "image_filename": self.current_filename,

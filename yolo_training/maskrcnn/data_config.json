@@ -1,0 +1,67 @@
+{
+  "_help": [
+    "models:  <root>/<folder>/good|bad/<CAM>/<date>/*.bmp with masks in <root>/<folder>/<masks>/<image name>_mask.json",
+    "         good / bad = the CAM folders to use for that class; [] = none. dates: [] = every date folder.",
+    "folders: one entry per folder that has its own mask folder or another layout: path, class (good|bad), masks, tag.",
+    "         masks may be a list of folders - the first one that holds an image's mask wins (newest labels first).",
+    "A bad image without a mask is SKIPPED (its true label is not known). Good-folder images are all good",
+    "(a good folder = no defect visible in THAT camera view; trainer setting 'Image in a Good folder that has a mask' = trust the folder).",
+    "fit: roboviz (= RoboViz: 2048x1536 CAM3/CAM4 stretched like its 4x4 bin, 2448x2048 CAM1/CAM2 letterboxed).",
+    "tag: goes in front of every output file name together with good/bad and the date, so names never collide.",
+    "Folder names must match exactly (note the model 1 folder is 'Model-_1')."
+  ],
+  "_run": "se_data_v3_no_gamma (2026-11-29): CAM2 + CAM4 both days (11-25, 11-27); CAM1 + CAM3 only 11-25 - no gamma-corrected (sRGB + gain, 11-27) CAM1 / CAM3 images.",
+  "_masks_note": "The labeller GUI saves to F:\\standard elastomers\\masks by default (its ./masks): the CAM1 / CAM3 masks of 2026-11-28, the Model 1 CAM4 and the 11-27 CAM4 masks of 2026-11-29 are there.",
+  "root": "G:\\se_data",
+  "fit": "roboviz",
+  "models": [
+    {
+      "_what": "CAM2 top view, 2026-11-25, Model 1",
+      "folder": "Model-_1",
+      "tag": "M1",
+      "include": true,
+      "masks": "masks",
+      "good": ["CAM2"],
+      "bad": ["CAM2"],
+      "dates": ["2026-11-25"]
+    },
+    {
+      "_what": "CAM2 top view, 2026-11-25, Model 2",
+      "folder": "Model_2",
+      "tag": "M2",
+      "include": true,
+      "masks": "masks",
+      "good": ["CAM2"],
+      "bad": ["CAM2"],
+      "dates": ["2026-11-25"]
+    }
+  ],
+  "folders": [
+    {"_what": "CAM2 Model 2 good 11-27 (CAM2 settings unchanged)", "path": "mODEL_2_SIDE/good/CAM2", "class": "good", "tag": "M2side", "dates": ["2026-11-27"]},
+    {"_what": "CAM2 Model 2 bad 11-27 (labelled 2026-11-29/30)", "path": "mODEL_2_SIDE/bad/CAM2", "class": "bad", "masks": ["F:\\standard elastomers\\masks"], "tag": "M2side", "dates": ["2026-11-27"]},
+
+    {"_what": "CAM4 Model 1 bad 11-25",  "path": "Model-_1/bad/CAM4",     "class": "bad",  "masks": ["F:\\standard elastomers\\masks", "Model-_1/masks"], "tag": "M1", "dates": ["2026-11-25"]},
+    {"_what": "CAM4 Model 2 bad 11-25",  "path": "Model_2/bad/CAM4",      "class": "bad",  "masks": "Model_2/bad/CAM4/Masks", "tag": "M2", "dates": ["2026-11-25"]},
+    {"_what": "CAM4 Model 2 bad 11-27 (CAM4 settings unchanged)", "path": "mODEL_2_SIDE/bad/CAM4", "class": "bad", "masks": ["F:\\standard elastomers\\masks"], "tag": "M2side", "dates": ["2026-11-27"]},
+    {"_what": "CAM4 Model 1 good 11-25", "path": "Model-_1/good/CAM4",    "class": "good", "tag": "M1", "dates": ["2026-11-25"]},
+    {"_what": "CAM4 Model 2 good 11-25", "path": "Model_2/good/CAM4",     "class": "good", "tag": "M2", "dates": ["2026-11-25"]},
+    {"_what": "CAM4 Model 2 good 11-27", "path": "mODEL_2_SIDE/good/CAM4", "class": "good", "tag": "M2side", "dates": ["2026-11-27"]},
+
+    {"_what": "CAM3 Model 1 bad 11-25",  "path": "Model-_1/bad/CAM3",     "class": "bad",  "masks": ["F:\\standard elastomers\\masks"], "tag": "M1", "dates": ["2026-11-25"]},
+    {"_what": "CAM3 Model 2 bad 11-25",  "path": "Model_2/bad/CAM3",      "class": "bad",  "masks": ["F:\\standard elastomers\\masks", "Model_2/bad/CAM3/Masks"], "tag": "M2", "dates": ["2026-11-25"]},
+    {"_what": "CAM3 Model 1 good 11-25", "path": "Model-_1/good/CAM3",    "class": "good", "tag": "M1", "dates": ["2026-11-25"]},
+    {"_what": "CAM3 Model 2 good 11-25", "path": "Model_2/good/CAM3",     "class": "good", "tag": "M2", "dates": ["2026-11-25"]},
+    {"_what": "CAM3 Model 2 bad 11-27, gamma OFF (old settings, labelled 2026-11-29/30)", "path": "mODEL_2_SIDE/bad/CAM3", "class": "bad", "masks": ["F:\\standard elastomers\\masks"], "tag": "M2side", "dates": ["2026-11-27"]},
+    {"_what": "CAM3 Model 2 good 11-27, gamma OFF - the same session as the bad above, so 11-27 is not a 'defect' look", "path": "mODEL_2_SIDE/good/CAM3_old", "class": "good", "tag": "M2side", "dates": ["2026-11-27"]},
+
+    {"_what": "CAM1 Model 1 bad 11-25",  "path": "Model-_1/bad/CAM1",     "class": "bad",  "masks": ["F:\\standard elastomers\\masks"], "tag": "M1", "dates": ["2026-11-25"]},
+    {"_what": "CAM1 Model 2 bad 11-25",  "path": "Model_2/bad/CAM1",      "class": "bad",  "masks": ["F:\\standard elastomers\\masks"], "tag": "M2", "dates": ["2026-11-25"]},
+    {"_what": "CAM1 Model 1 good 11-25", "path": "Model-_1/good/CAM1",    "class": "good", "tag": "M1", "dates": ["2026-11-25"]},
+    {"_what": "CAM1 Model 2 good 11-25", "path": "Model_2/good/CAM1",     "class": "good", "tag": "M2", "dates": ["2026-11-25"]},
+
+    {"_what": "EXCLUDED - CAM3 gamma ON (sRGB + gain), 11-27", "include": false, "path": "withgamma/model_1_side_good/CAM3", "class": "good", "tag": "M1side", "dates": ["2026-11-27"]},
+    {"_what": "EXCLUDED - CAM3 gamma ON (sRGB + gain), 11-27", "include": false, "path": "mODEL_2_SIDE/good/CAM3", "class": "good", "tag": "M2side", "dates": ["2026-11-27"]},
+    {"_what": "EXCLUDED - CAM1 gamma ON (sRGB + gain), 11-27, Model 1", "include": false, "path": "withgamma/Model_1_bad_top/CAM1", "class": "bad", "masks": ["F:\\standard elastomers\\masks", "withgamma/Model_1_bad_top/CAM1/Masks"], "tag": "M1top27"},
+    {"_what": "EXCLUDED - CAM1 gamma ON (sRGB + gain), 11-27, Model 2", "include": false, "path": "withgamma/Model_2_bad_top/CAM1_damaged", "class": "bad", "masks": ["F:\\standard elastomers\\masks"], "tag": "M2top27"}
+  ]
+}

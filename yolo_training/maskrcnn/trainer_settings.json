@@ -1,0 +1,165 @@
+{
+  "version": 2,
+  "dataset": {
+    "dataset_name": "se_data_v3_no_gamma",
+    "sources": [
+      {
+        "name": "side views (yolo_training/data)",
+        "image_dir": "F:\\standard elastomers\\yolo_training\\data\\images",
+        "label_dir": "F:\\standard elastomers\\yolo_training\\data\\label",
+        "handling": "stretch",
+        "role": "mixed",
+        "include": false,
+        "prefix": ""
+      },
+      {
+        "name": "binned/good",
+        "image_dir": "F:\\standard elastomers\\binned\\good",
+        "label_dir": "",
+        "handling": "stretch",
+        "role": "good",
+        "include": false,
+        "prefix": ""
+      },
+      {
+        "name": "binned/model1good",
+        "image_dir": "F:\\standard elastomers\\binned\\model1good",
+        "label_dir": "",
+        "handling": "stretch",
+        "role": "good",
+        "include": false,
+        "prefix": ""
+      },
+      {
+        "name": "binned/model1defect",
+        "image_dir": "F:\\standard elastomers\\binned\\model1defect",
+        "label_dir": "F:\\standard elastomers\\binned\\masks\\model1defect",
+        "handling": "stretch",
+        "role": "defect",
+        "include": false,
+        "prefix": ""
+      },
+      {
+        "name": "binned/model1defect2",
+        "image_dir": "F:\\standard elastomers\\binned\\model1defect2",
+        "label_dir": "F:\\standard elastomers\\binned\\masks\\model1defect2",
+        "handling": "stretch",
+        "role": "defect",
+        "include": false,
+        "prefix": ""
+      },
+      {
+        "name": "binned/model1defect3",
+        "image_dir": "F:\\standard elastomers\\binned\\model1defect3",
+        "label_dir": "F:\\standard elastomers\\binned\\masks\\model1defect3",
+        "handling": "stretch",
+        "role": "defect",
+        "include": false,
+        "prefix": ""
+      },
+      {
+        "name": "binned/notok",
+        "image_dir": "F:\\standard elastomers\\binned\\notok",
+        "label_dir": "F:\\standard elastomers\\binned\\masks\\notok",
+        "handling": "stretch",
+        "role": "defect",
+        "include": false,
+        "prefix": ""
+      },
+      {
+        "name": "binned/notok2",
+        "image_dir": "F:\\standard elastomers\\binned\\notok2",
+        "label_dir": "F:\\standard elastomers\\binned\\masks\\notok2",
+        "handling": "stretch",
+        "role": "defect",
+        "include": false,
+        "prefix": ""
+      },
+      {
+        "name": "binned/notok3",
+        "image_dir": "F:\\standard elastomers\\binned\\notok3",
+        "label_dir": "F:\\standard elastomers\\binned\\masks\\notok3",
+        "handling": "stretch",
+        "role": "defect",
+        "include": false,
+        "prefix": ""
+      },
+      {
+        "name": "good",
+        "image_dir": "E:\\SE_data_trial\\good",
+        "label_dir": "",
+        "handling": "stretch",
+        "role": "good",
+        "include": false,
+        "prefix": ""
+      }
+    ],
+    "data_config": "F:\\standard elastomers\\yolo_training\\maskrcnn\\data_config.json",
+    "good_with_label": "ignore_label",
+    "out_width": 512,
+    "out_height": 384,
+    "val_fraction": 0.2,
+    "seed": 43,
+    "classes": "cut,deformation,hole,tear",
+    "binary_mode": true,
+    "unknown_label": "first_class",
+    "clean_output": true
+  },
+  "model": {
+    "arch": "maskrcnn_resnet50_fpn",
+    "init_mode": "coco",
+    "init_from": "",
+    "trainable_backbone_layers": 2,
+    "min_size": 704,
+    "max_size": 1333,
+    "box_score_thresh": 0.05,
+    "box_nms_thresh": 0.5,
+    "box_detections_per_img": 100
+  },
+  "train": {
+    "run_name": "se_data_v3_no_gamma",
+    "dataset_dir": "",
+    "epochs": 100,
+    "batch_size": 4,
+    "num_workers": 2,
+    "learning_rate": 0.005,
+    "momentum": 0.9,
+    "weight_decay": 0.0005,
+    "lr_step_size": 15,
+    "lr_gamma": 0.1,
+    "amp": true,
+    "patience": 20,
+    "best_by": "f1",
+    "device": "auto",
+    "train_seed": 42,
+    "max_train_images": 0,
+    "max_val_images": 0
+  },
+  "augment": {
+    "hflip": true,
+    "hflip_p": 0.5,
+    "vflip": true,
+    "vflip_p": 0.5,
+    "rotate": true,
+    "rotate_deg": 180,
+    "brightness": 0.2,
+    "contrast": 0.4
+  },
+  "eval": {
+    "score_threshold": 0.5,
+    "mask_threshold": 0.5,
+    "match_iou": 0.3,
+    "preprocess": "roboviz"
+  },
+  "export": {
+    "file_name": "maskrcnn_se_data_v3_no_gamma",
+    "out_dir": "",
+    "opset": 15,
+    "verify": true,
+    "verify_images": 8,
+    "benchmark": true,
+    "copy_to": ""
+  },
+  "runs_root": "F:\\standard elastomers\\yolo_training\\maskrcnn\\dataset\\runs_gui",
+  "labeler_script": "F:\\standard elastomers\\image_segmentation_labeler_gui.py"
+}

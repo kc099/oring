@@ -32,9 +32,11 @@ import onnxruntime as ort
 
 # ─── Paths ───────────────────────────────────────────────────────────────
 WORKSPACE = Path(__file__).resolve().parent.parent
-MASKRCNN_DIR = WORKSPACE / "maskrcnn"
-CHECKPOINT = MASKRCNN_DIR / "dataset" / "combined" / "checkpoints" / "best_model.pth"
-OUTPUT_ONNX = Path(__file__).resolve().parent / "maskrcnn_oring.onnx"
+# MASKRCNN_DIR = WORKSPACE / "maskrcnn"
+MASKRCNN_DIR = WORKSPACE / "yolo_training" / "maskrcnn"
+CHECKPOINT = MASKRCNN_DIR / "dataset" /  "checkpoints" / "best_model.pth" #change this if your checkpoint is in a different location
+# CHECKPOINT = MASKRCNN_DIR / "dataset" / "combined" / "checkpoints" / "best_model.pth" #change this if your checkpoint is in a different location
+OUTPUT_ONNX = Path(__file__).resolve().parent / "maskrcnn_oring_combined.onnx"
 
 # ─── Add maskrcnn to path ───────────────────────────────────────────────
 sys.path.insert(0, str(MASKRCNN_DIR))

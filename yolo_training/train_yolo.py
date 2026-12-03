@@ -1,131 +1,238 @@
 """
 YOLO Segmentation Model Training Script.
-Trains a YOLO segmentation model on the defect detection dataset.
 
-After training completes, runs full evaluation on the validation set
-and produces TP / FP / TN / FN classification plus saved visualisations.
+Reads images from  data/images/  and JSON polygon masks from  data/label/
+inside the yolo_training folder.  Converts JSON masks to YOLO segmentation
+format, applies 4×4 binning (2048×1536 → 512×384), splits 90 % train /
+10 % val, then trains with early stopping.
+
+After training, runs TP / FP / TN / FN evaluation on the val set.
 
 Usage:
     python train_yolo.py                                   # defaults
     python train_yolo.py --model yolo11m-seg --epochs 200  # medium model
+    python train_yolo.py --eval-only                       # eval only
+    python train_yolo.py --prepare-only                    # prepare dataset only
 """
 
 import argparse
 import os
 import json
+import random
 import shutil
 import torch
 import gc
 import cv2
+import yaml
 import numpy as np
 from pathlib import Path
 from ultralytics import YOLO
 import logging
 
-# Setup logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s'
-)
+# ── Setup ────────────────────────────────────────────────────────────────
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+RAW_IMAGES_DIR = os.path.join(SCRIPT_DIR, 'data', 'images')
+RAW_LABELS_DIR = os.path.join(SCRIPT_DIR, 'data', 'label')
+DATASET_DIR = os.path.join(SCRIPT_DIR, 'dataset')  # prepared YOLO dataset
+
+# Source resolution & target after 4×4 binning
+SRC_W, SRC_H = 2048, 1536
+BIN_FACTOR = 4
+DST_W, DST_H = SRC_W // BIN_FACTOR, SRC_H // BIN_FACTOR  # 512 × 384
+
+# Category → class-id mapping (alphabetical)
+CATEGORIES = {'cut': 0, 'deformation': 1, 'hole': 2, 'tear': 3}
+
+
+# ═════════════════════════════════════════════════════════════════════════
+#  Dataset preparation
+# ═════════════════════════════════════════════════════════════════════════
+
+def json_to_yolo_lines(json_path: str) -> list[str]:
+    """Convert a JSON polygon mask file to YOLO segmentation label lines.
+
+    Each line: ``class_id x1 y1 x2 y2 … xn yn``  (normalised 0-1 at the
+    *binned* resolution 512×384).
+    """
+    with open(json_path, 'r') as f:
+        data = json.load(f)
+
+    lines = []
+    for poly in data.get('polygons', []):
+        cat = poly.get('category', '').lower()
+        if cat not in CATEGORIES:
+            logger.warning(f"Unknown category '{cat}' in {json_path}, skipping")
+            continue
+        cls_id = CATEGORIES[cat]
+        points = poly.get('points', [])
+        if len(points) < 3:
+            continue
+        coords = []
+        for pt in points:
+            # Scale pixel coords by binning factor then normalise
+            nx = (pt['x'] / BIN_FACTOR) / DST_W
+            ny = (pt['y'] / BIN_FACTOR) / DST_H
+            nx = max(0.0, min(1.0, nx))
+            ny = max(0.0, min(1.0, ny))
+            coords.extend([f'{nx:.6f}', f'{ny:.6f}'])
+        lines.append(f'{cls_id} ' + ' '.join(coords))
+    return lines
+
+
+def bin_image(src_path: str) -> np.ndarray:
+    """Read an image and apply 4×4 binning (area-averaging resize)."""
+    img = cv2.imread(src_path, cv2.IMREAD_COLOR)
+    if img is None:
+        raise FileNotFoundError(f"Cannot read image: {src_path}")
+    binned = cv2.resize(img, (DST_W, DST_H), interpolation=cv2.INTER_AREA)
+    return binned
+
+
+def prepare_dataset(val_ratio: float = 0.10, seed: int = 42):
+    """Build a YOLO-format dataset under ``dataset/``.
+
+    Structure created::
+
+        dataset/
+            data.yaml
+            images/train/  images/val/
+            labels/train/  labels/val/
+    """
+    logger.info('=' * 70)
+    logger.info('PREPARING YOLO DATASET  (4×4 binning + JSON→YOLO labels)')
+    logger.info('=' * 70)
+
+    # Gather all images
+    exts = {'.bmp', '.jpg', '.jpeg', '.png'}
+    all_images = sorted([
+        f for f in os.listdir(RAW_IMAGES_DIR)
+        if Path(f).suffix.lower() in exts
+    ])
+    logger.info(f'Found {len(all_images)} images in {RAW_IMAGES_DIR}')
+
+    # Deterministic shuffle + split
+    random.seed(seed)
+    shuffled = list(all_images)
+    random.shuffle(shuffled)
+    n_val = max(1, int(len(shuffled) * val_ratio))
+    val_set = set(shuffled[:n_val])
+    train_set = set(shuffled[n_val:])
+    logger.info(f'Split: {len(train_set)} train, {len(val_set)} val')
+
+    # Create output dirs
+    for split in ('train', 'val'):
+        os.makedirs(os.path.join(DATASET_DIR, 'images', split), exist_ok=True)
+        os.makedirs(os.path.join(DATASET_DIR, 'labels', split), exist_ok=True)
+
+    stats = {'train': 0, 'val': 0, 'labelled': 0, 'unlabelled': 0}
+    for img_name in all_images:
+        stem = Path(img_name).stem
+        split = 'val' if img_name in val_set else 'train'
+        stats[split] += 1
+
+        # Bin image and save as PNG
+        src_img_path = os.path.join(RAW_IMAGES_DIR, img_name)
+        binned = bin_image(src_img_path)
+        dst_img_path = os.path.join(DATASET_DIR, 'images', split, stem + '.png')
+        cv2.imwrite(dst_img_path, binned)
+
+        # Convert JSON label (if exists)
+        json_name = stem + '_mask.json'
+        json_path = os.path.join(RAW_LABELS_DIR, json_name)
+        dst_lbl_path = os.path.join(DATASET_DIR, 'labels', split, stem + '.txt')
+        if os.path.exists(json_path):
+            lines = json_to_yolo_lines(json_path)
+            with open(dst_lbl_path, 'w') as f:
+                f.write('\n'.join(lines))
+            if lines:
+                stats['labelled'] += 1
+            else:
+                stats['unlabelled'] += 1
+        else:
+            # No defect → empty label file (YOLO treats as background)
+            open(dst_lbl_path, 'w').close()
+            stats['unlabelled'] += 1
+
+    # Write data.yaml
+    data_yaml_path = os.path.join(DATASET_DIR, 'data.yaml')
+    data_cfg = {
+        'path': os.path.abspath(DATASET_DIR),
+        'train': 'images/train',
+        'val': 'images/val',
+        'nc': len(CATEGORIES),
+        'names': {v: k for k, v in CATEGORIES.items()},
+    }
+    with open(data_yaml_path, 'w') as f:
+        yaml.dump(data_cfg, f, default_flow_style=False)
+
+    logger.info(f'Dataset ready at {DATASET_DIR}')
+    logger.info(f'  train: {stats["train"]},  val: {stats["val"]}')
+    logger.info(f'  labelled (defect): {stats["labelled"]},  unlabelled (good): {stats["unlabelled"]}')
+    logger.info(f'  data.yaml: {data_yaml_path}')
+    return data_yaml_path
+
+
+# ═════════════════════════════════════════════════════════════════════════
+#  Trainer
+# ═════════════════════════════════════════════════════════════════════════
 
 class YOLOSegmentationTrainer:
-    """YOLO v8 Segmentation model trainer."""
-    
-    def __init__(self, data_yaml: str, output_dir: str = 'runs/detect'):
-        """
-        Initialize the trainer.
-        
-        Args:
-            data_yaml: Path to data.yaml file
-            output_dir: Output directory for results
-        """
+    """YOLO segmentation model trainer with early stopping."""
+
+    def __init__(self, data_yaml: str, output_dir: str = 'runs'):
         self.data_yaml = data_yaml
         self.output_dir = output_dir
         self.device = self._get_device()
-        
-        logger.info(f"Using device: {self.device}")
-        logger.info(f"Data config: {data_yaml}")
-    
-    def _get_device(self) -> str:
-        """Get the device to use for training."""
+        logger.info(f'Using device: {self.device}')
+
+    @staticmethod
+    def _get_device():
         if torch.cuda.is_available():
-            device = 0  # GPU
-            logger.info(f"GPU available: {torch.cuda.get_device_name(device)}")
-        else:
-            device = 'cpu'
-            logger.warning("GPU not available, using CPU (slow training)")
-        return device
-    
+            logger.info(f'GPU: {torch.cuda.get_device_name(0)}')
+            return 0
+        logger.warning('No GPU — using CPU')
+        return 'cpu'
+
     def train(
         self,
         model_name: str = 'yolo11n-seg',
         epochs: int = 100,
-        imgsz: int = 720,
         batch_size: int = 8,
         lr0: float = 0.01,
         patience: int = 20,
-        save: bool = True,
-        save_period: int = -1,
         resume: bool = False,
-        device: str = None,
         workers: int = 4,
         **kwargs,
     ) -> dict:
-        """
-        Train the YOLO segmentation model.
+        imgsz = max(DST_W, DST_H)  # 512 — fits binned images
 
-        Args:
-            model_name: Model variant ('yolo11n-seg' or 'yolo11m-seg')
-            epochs: Number of training epochs
-            imgsz: Input image size
-            batch_size: Batch size
-            lr0: Initial learning rate
-            patience: Early stopping patience
-            save: Whether to save checkpoints
-            save_period: Save checkpoint every X epochs (-1 = best only)
-            resume: Resume training from last checkpoint
-            device: Device to use ('cpu' or GPU index)
-            workers: Number of data loader workers
+        logger.info('=' * 80)
+        logger.info('YOLO Segmentation Training')
+        logger.info('=' * 80)
+        logger.info(f'Model      : {model_name}')
+        logger.info(f'Epochs     : {epochs}')
+        logger.info(f'Image size : {imgsz}  (binned {DST_W}×{DST_H})')
+        logger.info(f'Batch size : {batch_size}')
+        logger.info(f'LR         : {lr0}')
+        logger.info(f'Patience   : {patience}  (early stopping)')
+        logger.info(f'Device     : {self.device}')
+        logger.info('=' * 80)
 
-        Returns:
-            Training results
-        """
-        if device is None:
-            device = self.device
+        model = YOLO(f'{model_name}.pt')
 
-        logger.info("=" * 80)
-        logger.info("YOLO Segmentation Model Training")
-        logger.info("=" * 80)
-        logger.info(f"Model       : {model_name}")
-        logger.info(f"Epochs      : {epochs}")
-        logger.info(f"Image size  : {imgsz}")
-        logger.info(f"Batch size  : {batch_size}")
-        logger.info(f"Learning rate: {lr0}")
-        logger.info(f"Device      : {device}")
-        logger.info(f"Resume      : {resume}")
-        logger.info("=" * 80)
-
-        # Load model
-        if resume:
-            logger.info("Resuming training from last checkpoint...")
-            model = YOLO(f'{model_name}.pt')
-        else:
-            logger.info(f"Loading model: {model_name}")
-            model = YOLO(f'{model_name}.pt')
-
-        # Training parameters
         train_args = {
             'data': self.data_yaml,
             'epochs': epochs,
             'imgsz': imgsz,
             'batch': batch_size,
             'patience': patience,
-            'device': device,
+            'device': self.device,
             'workers': workers,
-            'save': save,
-            'save_period': save_period,
+            'save': True,
+            'save_period': -1,
             'resume': resume,
             'project': self.output_dir,
             'name': f'{model_name}_training',
@@ -135,62 +242,38 @@ class YOLOSegmentationTrainer:
             'amp': True,
             'lr0': lr0,
             # Augmentation
-            'hsv_h': 0.015,
-            'hsv_s': 0.7,
-            'hsv_v': 0.4,
-            'degrees': 180.0,
-            'translate': 0.1,
-            'scale': 0.5,
-            'flipud': 0.5,
-            'fliplr': 0.5,
-            'mosaic': 1.0,
-            'mixup': 0.1,
-            'copy_paste': 0.0,
+            'hsv_h': 0.015, 'hsv_s': 0.7, 'hsv_v': 0.4,
+            'degrees': 180.0, 'translate': 0.1, 'scale': 0.5,
+            'flipud': 0.5, 'fliplr': 0.5,
+            'mosaic': 1.0, 'mixup': 0.1, 'copy_paste': 0.0,
         }
         train_args.update(kwargs)
 
-        # Train (no per-epoch prediction callback — evaluation happens after)
         try:
             results = model.train(**train_args)
-            logger.info("=" * 80)
-            logger.info("Training Completed Successfully!")
-            logger.info(f"Results saved to: {self.output_dir}")
-            logger.info("=" * 80)
+            logger.info('Training completed successfully!')
         except Exception as e:
-            logger.error(f"Training failed with error: {e}")
+            logger.error(f'Training failed: {e}')
             raise
 
-        # ── Post-training evaluation on full validation set ──────────────
-        # Discover the actual run directory that ultralytics created
-        # (may be _training, _training2, _training3, …)
-        actual_run_dir = None
-        if hasattr(results, 'save_dir'):
-            actual_run_dir = str(results.save_dir)
-        if not actual_run_dir or not os.path.isdir(actual_run_dir):
-            # fallback: find newest matching dir
-            actual_run_dir = self._find_latest_run_dir(model_name)
-
-        if actual_run_dir:
-            best_pt = os.path.join(actual_run_dir, 'weights', 'best.pt')
-        else:
-            best_pt = os.path.join(
-                self.output_dir, f'{model_name}_training', 'weights', 'best.pt')
-
+        # Post-training evaluation
+        run_dir = str(results.save_dir) if hasattr(results, 'save_dir') else None
+        if not run_dir or not os.path.isdir(run_dir):
+            run_dir = self._find_latest_run_dir(model_name)
+        best_pt = os.path.join(run_dir or '', 'weights', 'best.pt')
         if os.path.exists(best_pt):
-            logger.info("\n")
-            logger.info("=" * 80)
-            logger.info("POST-TRAINING EVALUATION  (full val set)")
-            logger.info("=" * 80)
+            logger.info('=' * 80)
+            logger.info('POST-TRAINING EVALUATION  (val set)')
+            logger.info('=' * 80)
             self._evaluate_val_set(best_pt)
         else:
-            logger.warning(f"best.pt not found at {best_pt} — skipping evaluation")
+            logger.warning(f'best.pt not found at {best_pt}')
 
         return results
 
-    # ── Post-training evaluation ─────────────────────────────────────────
+    # ── helpers ──────────────────────────────────────────────────────────
 
-    def _find_latest_run_dir(self, model_name: str) -> str | None:
-        """Find the latest run directory matching `model_name_training*`."""
+    def _find_latest_run_dir(self, model_name: str):
         prefix = f'{model_name}_training'
         if not os.path.isdir(self.output_dir):
             return None
@@ -201,64 +284,37 @@ class YOLOSegmentationTrainer:
         ]
         if not candidates:
             return None
-        # Sort by modification time descending → newest first
         candidates.sort(key=lambda p: os.path.getmtime(p), reverse=True)
         return candidates[0]
 
     def _evaluate_val_set(self, best_pt: str):
-        """Run the best model on every val image and classify TP/FP/TN/FN.
-
-        The evaluation output directory is derived from ``best_pt``
-        (sibling of the ``weights/`` folder that contains it).
-
-        Ground truth:
-            - label .txt is non-empty  →  has defect (positive)
-            - label .txt is empty / missing  →  no defect (negative)
-
-        Model prediction:
-            - ≥1 detection  →  predicted positive
-            - 0 detections  →  predicted negative
-
-        Saves:
-            <run_dir>/val_evaluation/
-                summary.json          — counts & per-image classification
-                TP/  FP/  TN/  FN/    — annotated images in each bucket
-        """
-        import yaml as _yaml
-
-        # Resolve val images dir from data.yaml
+        """Classify every val image as TP / FP / TN / FN and save results."""
         with open(self.data_yaml, 'r') as f:
-            data_cfg = _yaml.safe_load(f)
+            data_cfg = yaml.safe_load(f)
         data_root = data_cfg.get('path', os.path.dirname(self.data_yaml))
         val_rel = data_cfg.get('val', 'images/val')
-        val_images_dir = os.path.normpath(
-            os.path.join(data_root, val_rel) if not os.path.isabs(val_rel) else val_rel)
+        val_images_dir = os.path.normpath(os.path.join(data_root, val_rel))
         val_labels_dir = val_images_dir.replace(
             os.sep + 'images' + os.sep, os.sep + 'labels' + os.sep)
 
         if not os.path.isdir(val_images_dir):
-            logger.warning(f"Val images dir not found: {val_images_dir}")
+            logger.warning(f'Val images dir not found: {val_images_dir}')
             return
 
-        # Derive run dir from best_pt path:  …/<run_dir>/weights/best.pt
         run_dir = os.path.dirname(os.path.dirname(best_pt))
         eval_dir = os.path.join(run_dir, 'val_evaluation')
         for bucket in ('TP', 'FP', 'TN', 'FN'):
             os.makedirs(os.path.join(eval_dir, bucket), exist_ok=True)
 
-        # Collect val image list
         exts = {'.bmp', '.jpg', '.jpeg', '.png'}
         image_files = sorted([
-            f for f in os.listdir(val_images_dir)
-            if Path(f).suffix.lower() in exts
+            f for f in os.listdir(val_images_dir) if Path(f).suffix.lower() in exts
         ])
         if not image_files:
-            logger.warning("No images found in val set.")
+            logger.warning('No val images found.')
             return
 
-        logger.info(f"Evaluating {len(image_files)} validation images …")
-
-        # Load model once
+        logger.info(f'Evaluating {len(image_files)} validation images …')
         eval_model = YOLO(best_pt)
         device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
@@ -270,57 +326,45 @@ class YOLOSegmentationTrainer:
             stem = Path(img_name).stem
             label_path = os.path.join(val_labels_dir, stem + '.txt')
 
-            # Ground truth
             has_gt = False
             if os.path.exists(label_path):
-                with open(label_path, 'r') as lf:
-                    content = lf.read().strip()
+                content = open(label_path).read().strip()
                 has_gt = len(content) > 0
 
-            # Prediction
-            results = eval_model.predict(
-                img_path, conf=0.3, iou=0.45, verbose=False, device=device)
+            results = eval_model.predict(img_path, conf=0.3, iou=0.45,
+                                         verbose=False, device=device)
             result = results[0]
             n_det = len(result.boxes) if result.boxes is not None else 0
             has_pred = n_det > 0
             top_score = float(result.boxes.conf.max()) if has_pred else 0.0
 
-            # Classify
             if has_gt and has_pred:
                 bucket = 'TP'
             elif (not has_gt) and has_pred:
                 bucket = 'FP'
             elif (not has_gt) and (not has_pred):
                 bucket = 'TN'
-            else:  # has_gt and not has_pred
+            else:
                 bucket = 'FN'
 
             counts[bucket] += 1
             per_image.append({
-                'image': img_name,
-                'ground_truth': has_gt,
-                'predicted': has_pred,
-                'num_detections': n_det,
-                'top_score': round(top_score, 4),
-                'classification': bucket,
+                'image': img_name, 'ground_truth': has_gt,
+                'predicted': has_pred, 'num_detections': n_det,
+                'top_score': round(top_score, 4), 'classification': bucket,
             })
 
-            # Save annotated image into bucket folder
             annotated = result.plot()
-            # If ground truth exists, also draw GT polygons in green
             if has_gt:
                 annotated = self._draw_gt_polygons(
                     annotated, label_path, annotated.shape[1], annotated.shape[0])
-            out_path = os.path.join(eval_dir, bucket, f'{stem}.png')
-            cv2.imwrite(out_path, annotated)
+            cv2.imwrite(os.path.join(eval_dir, bucket, f'{stem}.png'), annotated)
 
-        # Clean up
         del eval_model
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-        # Summary
         total = len(image_files)
         precision = counts['TP'] / max(counts['TP'] + counts['FP'], 1)
         recall = counts['TP'] / max(counts['TP'] + counts['FN'], 1)
@@ -328,45 +372,40 @@ class YOLOSegmentationTrainer:
         accuracy = (counts['TP'] + counts['TN']) / max(total, 1)
 
         summary = {
-            'total_images': total,
-            'counts': counts,
-            'precision': round(precision, 4),
-            'recall': round(recall, 4),
-            'f1_score': round(f1, 4),
-            'accuracy': round(accuracy, 4),
+            'total_images': total, 'counts': counts,
+            'precision': round(precision, 4), 'recall': round(recall, 4),
+            'f1_score': round(f1, 4), 'accuracy': round(accuracy, 4),
             'per_image': per_image,
         }
-        summary_path = os.path.join(eval_dir, 'summary.json')
-        with open(summary_path, 'w') as sf:
+        with open(os.path.join(eval_dir, 'summary.json'), 'w') as sf:
             json.dump(summary, sf, indent=2)
 
-        logger.info("")
-        logger.info("╔" + "═" * 50 + "╗")
-        logger.info("║  VALIDATION EVALUATION RESULTS".ljust(51) + "║")
-        logger.info("╠" + "═" * 50 + "╣")
-        logger.info(f"║  Total images : {total:<33}║")
-        logger.info(f"║  TP (correct defect)    : {counts['TP']:<23}║")
-        logger.info(f"║  FP (false alarm)       : {counts['FP']:<23}║")
-        logger.info(f"║  TN (correct no-defect) : {counts['TN']:<23}║")
-        logger.info(f"║  FN (missed defect)     : {counts['FN']:<23}║")
-        logger.info("╠" + "═" * 50 + "╣")
-        logger.info(f"║  Precision : {precision:.4f}".ljust(51) + "║")
-        logger.info(f"║  Recall    : {recall:.4f}".ljust(51) + "║")
-        logger.info(f"║  F1 Score  : {f1:.4f}".ljust(51) + "║")
-        logger.info(f"║  Accuracy  : {accuracy:.4f}".ljust(51) + "║")
-        logger.info("╚" + "═" * 50 + "╝")
-        logger.info(f"\nDetailed results saved to: {eval_dir}")
+        logger.info('')
+        logger.info('╔' + '═' * 50 + '╗')
+        logger.info('║  VALIDATION EVALUATION RESULTS'.ljust(51) + '║')
+        logger.info('╠' + '═' * 50 + '╣')
+        logger.info(f'║  Total images : {total:<33}║')
+        logger.info(f'║  TP (correct defect)    : {counts["TP"]:<23}║')
+        logger.info(f'║  FP (false alarm)       : {counts["FP"]:<23}║')
+        logger.info(f'║  TN (correct no-defect) : {counts["TN"]:<23}║')
+        logger.info(f'║  FN (missed defect)     : {counts["FN"]:<23}║')
+        logger.info('╠' + '═' * 50 + '╣')
+        logger.info(f'║  Precision : {precision:.4f}'.ljust(51) + '║')
+        logger.info(f'║  Recall    : {recall:.4f}'.ljust(51) + '║')
+        logger.info(f'║  F1 Score  : {f1:.4f}'.ljust(51) + '║')
+        logger.info(f'║  Accuracy  : {accuracy:.4f}'.ljust(51) + '║')
+        logger.info('╚' + '═' * 50 + '╝')
+        logger.info(f'\nDetailed results → {eval_dir}')
 
     @staticmethod
-    def _draw_gt_polygons(image: np.ndarray, label_path: str, w: int, h: int) -> np.ndarray:
-        """Draw ground-truth YOLO polygons on an image in green."""
+    def _draw_gt_polygons(image, label_path, w, h):
         if not os.path.exists(label_path):
             return image
-        with open(label_path, 'r') as f:
+        with open(label_path) as f:
             lines = [l.strip() for l in f if l.strip()]
         for line in lines:
             parts = line.split()
-            if len(parts) < 3:
+            if len(parts) < 7:
                 continue
             coords = parts[1:]
             if len(coords) % 2 != 0:
@@ -378,88 +417,81 @@ class YOLOSegmentationTrainer:
                 points.append([px, py])
             if len(points) >= 3:
                 pts = np.array(points, dtype=np.int32).reshape((-1, 1, 2))
-                cv2.polylines(image, [pts], isClosed=True, color=(0, 255, 0), thickness=2)
-        # Legend
-        cv2.putText(image, "Green=GT", (10, h - 10),
+                cv2.polylines(image, [pts], True, (0, 255, 0), 2)
+        cv2.putText(image, 'Green=GT', (10, h - 10),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
         return image
 
-    def validate(self, model_path: str) -> dict:
-        """Validate a trained model."""
-        logger.info("Running validation...")
-        model = YOLO(model_path)
-        results = model.val(data=self.data_yaml, device=self.device)
-        return results
 
+# ═════════════════════════════════════════════════════════════════════════
+#  CLI
+# ═════════════════════════════════════════════════════════════════════════
 
 def parse_args():
-    """Parse CLI arguments for standalone execution."""
     p = argparse.ArgumentParser(
-        description="Train YOLO segmentation model",
+        description='Train YOLO segmentation model (4×4 binned)',
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    p.add_argument(
-        "--model", type=str, default="yolo11n-seg",
-        choices=["yolo11n-seg", "yolo11m-seg"],
-        help="YOLO model variant",
-    )
-    p.add_argument("--lr", type=float, default=0.01, help="Initial learning rate")
-    p.add_argument("--epochs", type=int, default=100, help="Training epochs")
-    p.add_argument("--batch-size", type=int, default=8, help="Batch size")
-    p.add_argument("--imgsz", type=int, default=720, help="Input image size")
-    p.add_argument("--patience", type=int, default=20, help="Early stopping patience")
-    p.add_argument("--resume", action="store_true", help="Resume from last.pt")
-    p.add_argument(
-        "--eval-only", action="store_true",
-        help="Skip training — only run TP/FP/TN/FN evaluation on the val set using existing best.pt",
-    )
+    p.add_argument('--model', type=str, default='yolo11n-seg',
+                   choices=['yolo11n-seg', 'yolo11m-seg'])
+    p.add_argument('--lr', type=float, default=0.01)
+    p.add_argument('--epochs', type=int, default=100)
+    p.add_argument('--batch-size', type=int, default=8)
+    p.add_argument('--patience', type=int, default=20,
+                   help='Early stopping patience (epochs)')
+    p.add_argument('--resume', action='store_true')
+    p.add_argument('--eval-only', action='store_true',
+                   help='Skip training — evaluate existing best.pt')
+    p.add_argument('--prepare-only', action='store_true',
+                   help='Only prepare the dataset (no training)')
+    p.add_argument('--val-ratio', type=float, default=0.10,
+                   help='Fraction of data for validation')
     return p.parse_args()
 
 
 def main():
-    """Main training function."""
     args = parse_args()
+    output_dir = os.path.join(SCRIPT_DIR, 'runs')
 
-    dataset_split_dir = os.path.join(os.path.dirname(__file__), '..', 'yolo_dataset_split')
-    data_yaml = os.path.join(dataset_split_dir, 'data.yaml')
-    output_dir = os.path.join(os.path.dirname(__file__), 'runs')
+    # Always (re-)prepare dataset unless eval-only
+    if args.eval_only:
+        data_yaml = os.path.join(DATASET_DIR, 'data.yaml')
+        if not os.path.exists(data_yaml):
+            logger.error('Dataset not found. Run without --eval-only first.')
+            return
+    else:
+        data_yaml = prepare_dataset(val_ratio=args.val_ratio)
 
-    if not os.path.exists(data_yaml):
-        logger.error(f"data.yaml not found at {data_yaml}")
-        logger.info("Please run 'python prepare_dataset.py' first to prepare the dataset.")
+    if args.prepare_only:
+        logger.info('Dataset prepared. Exiting (--prepare-only).')
         return
 
     trainer = YOLOSegmentationTrainer(data_yaml=data_yaml, output_dir=output_dir)
 
     if args.eval_only:
-        # Standalone evaluation — find the latest matching run dir
-        latest_dir = trainer._find_latest_run_dir(args.model)
-        if latest_dir:
-            best_pt = os.path.join(latest_dir, 'weights', 'best.pt')
-        else:
-            best_pt = os.path.join(output_dir, f'{args.model}_training', 'weights', 'best.pt')
+        latest = trainer._find_latest_run_dir(args.model)
+        best_pt = os.path.join(latest or '', 'weights', 'best.pt')
+        if not latest or not os.path.exists(best_pt):
+            best_pt = os.path.join(output_dir, f'{args.model}_training',
+                                   'weights', 'best.pt')
         if not os.path.exists(best_pt):
-            logger.error(f"best.pt not found at {best_pt}")
-            logger.info("Train a model first, or check --model matches the trained variant.")
+            logger.error(f'best.pt not found at {best_pt}')
             return
-        logger.info("\n")
-        logger.info("=" * 80)
-        logger.info(f"STANDALONE EVALUATION  (full val set) — {os.path.dirname(os.path.dirname(best_pt))}")
-        logger.info("=" * 80)
+        logger.info('=' * 80)
+        logger.info('STANDALONE EVALUATION')
+        logger.info('=' * 80)
         trainer._evaluate_val_set(best_pt)
     else:
         trainer.train(
             model_name=args.model,
             epochs=args.epochs,
-            imgsz=args.imgsz,
             batch_size=args.batch_size,
             lr0=args.lr,
             patience=args.patience,
             resume=args.resume,
-            save=True,
             workers=4,
         )
-        logger.info(f"\nTraining complete! Results saved to: {output_dir}")
+        logger.info(f'\nTraining complete! Results → {output_dir}')
 
 
 if __name__ == '__main__':

@@ -1,0 +1,34 @@
+{
+  "_help": [
+    "All training data in one place: E:\\StandardElastomersData (copied from G:\\se_data; v7's images minus the 86 good images",
+    "removed on 2026-12-02 + the labelled images of G:\\se_data\\01-12-2026 (Model 2) and 01-12-2026_model_1, added 2026-12-02).",
+    "Layout: <root>/<Model_1|Model_2>/<good|bad>/<CAM>/<date>/*.bmp, masks flat in <root>/<model>/masks (CAM1-CAM4 together).",
+    "Model_2 holds both G: Model_2 and mODEL_2_SIDE (see manifest.csv source_image). Every bad image here has a mask.",
+    "Gamma-on CAM1 / CAM3 images are not in E: (left out since v3).",
+    "Split: dataset.keep_split_from = E:\\StandardElastomersData\\splits\\v7 keeps v7's split for the images v7 used."
+  ],
+  "root": "E:\\StandardElastomersData",
+  "fit": "roboviz",
+  "models": [
+    {
+      "_what": "Model 1, all cameras, all dates",
+      "folder": "Model_1",
+      "tag": "M1",
+      "include": true,
+      "masks": "masks",
+      "good": ["CAM1", "CAM2", "CAM3", "CAM4"],
+      "bad": ["CAM1", "CAM2", "CAM3", "CAM4"],
+      "dates": []
+    },
+    {
+      "_what": "Model 2 (incl. the former mODEL_2_SIDE folder), all cameras, all dates",
+      "folder": "Model_2",
+      "tag": "M2",
+      "include": true,
+      "masks": "masks",
+      "good": ["CAM1", "CAM2", "CAM3", "CAM4"],
+      "bad": ["CAM1", "CAM2", "CAM3", "CAM4"],
+      "dates": []
+    }
+  ]
+}
